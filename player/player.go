@@ -997,11 +997,13 @@ func (p *Player) NewStream(ctx context.Context, client *http.Client, spotId libr
 	// Seek to the correct position if needed.
 	if position := StartPosition(mediaPosition, int64(media.Duration())); position > 0 {
 		if p.passthrough {
-			// A passthrough stream cannot seek (a mid-page byte seek would
-			// corrupt the Ogg bitstream). Start from the beginning instead of
-			// failing the whole stream load, e.g. on a Connect transfer that
-			// carries a mid-track position.
-			log.Warnf("passthrough stream cannot seek to %dms, starting from the beginning", position)
+			// A passthrough stream jumps to a page near the position once its
+			// header pages are out. When no such page can be placed, start
+			// from the beginning instead of failing the whole stream load,
+			// e.g. on a Connect transfer that carries a mid-track position.
+			if err := stream.SetPositionMs(position); err != nil {
+				log.WithError(err).Warnf("passthrough stream cannot seek to %dms, starting from the beginning", position)
+			}
 		} else if err := stream.SetPositionMs(position); err != nil {
 			return nil, fmt.Errorf("failed seeking stream: %w", err)
 		}
