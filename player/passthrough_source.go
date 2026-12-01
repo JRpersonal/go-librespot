@@ -2,6 +2,7 @@ package player
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 )
@@ -24,9 +25,15 @@ const (
 // passthroughSource hands out a track's raw Ogg/Vorbis bytes for the
 // pipe_passthrough backend, bypassing the Vorbis decoder. The decrypted
 // Spotify stream is a complete Ogg bitstream starting at offset 0, so it is
-// written through untouched. Position is approximated from bytes consumed;
-// seeking is limited to a restart because a mid-page byte seek would corrupt
-// the Ogg stream.
+// written through untouched. Position is approximated from bytes consumed
+// since the last jump.
+//
+// A seek cannot split a page, so it is located first (a checksum-valid page of
+// the track's own stream whose granule is close to the wanted time, see
+// oggseek.go) and then applied by ReadBytes at the next page boundary after
+// the Vorbis header pages: the consumer receives whole pages only, the headers
+// exactly once, and then the audio continues from the new page. The granule
+// jump inside the same logical stream is how the consumer can tell.
 //
 // The source additionally tracks Ogg page framing on the bytes it serves, so
 // the switching source can hand playback over to another track exactly at a
@@ -37,7 +44,7 @@ type passthroughSource struct {
 	durationMs int64
 
 	mu  sync.Mutex
-	pos int64 // bytes read so far
+	pos int64 // offset of the next byte to serve
 
 	// Page framing state. pageLeft counts the bytes of the current page not
 	// yet served once the page's header has been parsed. At a boundary, hdr
@@ -49,6 +56,17 @@ type passthroughSource struct {
 	pageLeft    int
 	hdr         []byte
 	framingLost bool
+
+	// Seek state. layout is probed on the first jump. pendingOff is the
+	// offset of the page a requested jump lands on (-1: none pending) and
+	// pendingMs its time; ReadBytes applies it at a page boundary. baseOff
+	// and baseMs anchor the position estimate at the last applied jump.
+	layout          oggStreamLayout
+	layoutProbed    bool
+	layoutErr       error
+	pendingOff      int64
+	pendingMs       int64
+	baseOff, baseMs int64
 }
 
 func newPassthroughSource(r io.ReaderAt, size, durationMs int64) *passthroughSource {
@@ -56,16 +74,46 @@ func newPassthroughSource(r io.ReaderAt, size, durationMs int64) *passthroughSou
 		r:          io.NewSectionReader(r, 0, size),
 		size:       size,
 		durationMs: durationMs,
+		pendingOff: -1,
 	}
 }
 
 func (p *passthroughSource) ReadBytes(b []byte) (int, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.pendingOff >= 0 && !p.framingLost {
+		b = p.approachJump(b)
+	}
 	n, err := p.r.Read(b)
 	p.pos += int64(n)
 	p.trackFraming(b[:n])
 	return n, err
+}
+
+// approachJump applies a pending jump when the stream stands at a page
+// boundary past the header pages, and otherwise caps the read so it ends
+// exactly at the next boundary that can take it. Must be called with p.mu held.
+func (p *passthroughSource) approachJump(b []byte) []byte {
+	atBoundary := p.pageLeft == 0 && len(p.hdr) == 0
+	switch {
+	case atBoundary && p.pos >= p.layout.audioOff:
+		if _, err := p.r.Seek(p.pendingOff, io.SeekStart); err == nil {
+			p.pos = p.pendingOff
+			p.baseOff, p.baseMs = p.pendingOff, p.pendingMs
+		}
+		p.pendingOff = -1
+	case atBoundary:
+		// Still serving the header pages: they go out whole, up to the
+		// first audio page, which is a boundary.
+		if rem := p.layout.audioOff - p.pos; rem < int64(len(b)) {
+			b = b[:rem]
+		}
+	default:
+		if rem := p.pageRemainingLocked(); rem > 0 && rem < len(b) {
+			b = b[:rem]
+		}
+	}
+	return b
 }
 
 // trackFraming advances the Ogg page framing state over a chunk of bytes that
@@ -141,7 +189,10 @@ func (p *passthroughSource) MidPage() bool {
 func (p *passthroughSource) PageBytesRemaining() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.pageRemainingLocked()
+}
 
+func (p *passthroughSource) pageRemainingLocked() int {
 	if p.framingLost {
 		return 0
 	}
@@ -163,20 +214,27 @@ func (p *passthroughSource) Read([]float32) (int, error) { return 0, io.EOF }
 func (p *passthroughSource) PositionMs() int64 {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.positionLocked()
+}
+
+// positionLocked is the position the listener is heading for: a pending jump's
+// target as soon as it is accepted, else the time at the last jump plus the
+// bytes served since, at the track's average byte rate.
+func (p *passthroughSource) positionLocked() int64 {
+	if p.pendingOff >= 0 {
+		return p.pendingMs
+	}
 	if p.size <= 0 {
 		return 0
 	}
-	pos := p.pos * p.durationMs / p.size
-	if pos > p.durationMs {
-		pos = p.durationMs
-	}
-	return pos
+	pos := p.baseMs + (p.pos-p.baseOff)*p.durationMs/p.size
+	return max(0, min(pos, p.durationMs))
 }
 
-// ErrPassthroughCannotSeek is returned for a genuine mid-stream seek request
-// on a passthrough source. Callers that merely re-assert the current position
-// (the daemon's seek-before-play) can treat it as non-fatal; see
-// AppPlayer.play.
+// ErrPassthroughCannotSeek is returned when a mid-stream jump cannot be
+// placed: the stream's framing was lost, or no page near the wanted time could
+// be found. Callers that merely re-assert the current position (the daemon's
+// seek-before-play) can treat it as non-fatal; see AppPlayer.play.
 var ErrPassthroughCannotSeek = errors.New("passthrough source cannot seek mid-stream")
 
 // seekToleranceMs is how far a requested position may differ from the current
@@ -186,13 +244,21 @@ var ErrPassthroughCannotSeek = errors.New("passthrough source cannot seek mid-st
 // source's actual position even though nothing needs to move.
 const seekToleranceMs = 1000
 
+// seekAccuracyMs is how close the located page must come to the wanted time
+// before the search stops refining. Vorbis bitrates vary within a track, so
+// the byte estimate alone can be seconds off.
+const seekAccuracyMs = 750
+
 func (p *passthroughSource) SetPositionMs(posMs int64) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// Only a restart is safe; a mid-stream byte seek would split an Ogg page.
 	if posMs <= 0 {
+		// A restart serves the stream again from its very first byte, BOS
+		// and headers included, as it always did.
 		_, err := p.r.Seek(0, io.SeekStart)
 		p.pos = 0
+		p.baseOff, p.baseMs = 0, 0
+		p.pendingOff = -1
 		// The stream starts over at a page boundary: reset the framing state.
 		p.pageLeft = 0
 		p.hdr = nil
@@ -207,19 +273,79 @@ func (p *passthroughSource) SetPositionMs(posMs int64) error {
 	// never started playing and the player advanced past it: one skip
 	// audibly jumped two tracks (field trace 2026-08-01, "cannot seek to
 	// 1ms" followed by zero audio pages).
-	var curMs int64
-	if p.size > 0 {
-		curMs = p.pos * p.durationMs / p.size
-	}
-	if d := posMs - curMs; d >= -seekToleranceMs && d <= seekToleranceMs {
+	if d := posMs - p.positionLocked(); d >= -seekToleranceMs && d <= seekToleranceMs {
 		return nil
 	}
-	// Report a genuine jump as failed instead of pretending it happened:
-	// returning nil made the daemon acknowledge a position jump the audio
-	// never performed, so the reported position stayed wrong until the next
-	// track. With a real error the controller (e.g. the Spotify app) snaps
-	// back to the actual position.
-	return ErrPassthroughCannotSeek
+	if p.framingLost {
+		return ErrPassthroughCannotSeek
+	}
+	if !p.layoutProbed {
+		p.layoutProbed = true
+		p.layout, p.layoutErr = probeOggLayout(p.r, p.size)
+	}
+	if p.layoutErr != nil {
+		return fmt.Errorf("%w: %v", ErrPassthroughCannotSeek, p.layoutErr)
+	}
+	pg, err := p.locate(posMs)
+	if err != nil {
+		// Report a jump that cannot be placed as failed instead of
+		// pretending it happened, so the controller (e.g. the Spotify app)
+		// snaps back to the actual position.
+		return fmt.Errorf("%w: %v", ErrPassthroughCannotSeek, err)
+	}
+	p.pendingOff = pg.off
+	p.pendingMs = p.granuleMs(pg.granule)
+	return nil
+}
+
+// granuleMs converts a page's granule (the sample count at the END of the
+// page) to a track time, counted from the end of the first audio page so the
+// track's first page reads as zero. One page is well under a second of audio.
+func (p *passthroughSource) granuleMs(g int64) int64 {
+	return max(0, (g-p.layout.audioGran)*1000/p.layout.rate)
+}
+
+// locate finds the page to jump to for posMs. The first guess is the byte
+// offset at the track's average rate; each probe then corrects it by the time
+// error it measured, at that same rate. Must be called with p.mu held.
+func (p *passthroughSource) locate(posMs int64) (oggPageInfo, error) {
+	lo := p.layout.audioOff
+	span := p.size - lo
+	if span <= 0 || p.durationMs <= 0 {
+		return oggPageInfo{}, errNoOggPage
+	}
+	posMs = min(posMs, p.durationMs)
+	est := lo + span*posMs/p.durationMs
+	var best oggPageInfo
+	bestErr := int64(-1)
+	for range 6 {
+		est = max(lo, min(est, p.size-1))
+		pg, err := findOggAudioPage(p.r, p.size, est, p.layout.serial)
+		if err != nil {
+			if est == lo {
+				break
+			}
+			// Past the last page: step back towards the audio start.
+			est = lo + (est-lo)/2
+			continue
+		}
+		diff := posMs - p.granuleMs(pg.granule)
+		if abs := max(diff, -diff); bestErr < 0 || abs < bestErr {
+			best, bestErr = pg, abs
+		}
+		if bestErr <= seekAccuracyMs {
+			break
+		}
+		next := est + diff*span/p.durationMs
+		if next == est {
+			break
+		}
+		est = next
+	}
+	if bestErr < 0 {
+		return oggPageInfo{}, errNoOggPage
+	}
+	return best, nil
 }
 
 func (p *passthroughSource) Close() error { return nil }

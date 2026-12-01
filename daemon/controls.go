@@ -16,6 +16,7 @@ import (
 	librespot "github.com/devgianlu/go-librespot"
 	"github.com/devgianlu/go-librespot/audio"
 	"github.com/devgianlu/go-librespot/mpris"
+	"github.com/devgianlu/go-librespot/output"
 	"github.com/devgianlu/go-librespot/player"
 	connectpb "github.com/devgianlu/go-librespot/proto/spotify/connectstate"
 	playerpb "github.com/devgianlu/go-librespot/proto/spotify/player"
@@ -1292,7 +1293,21 @@ func (p *AppPlayer) play() error {
 	// seek before play to ensure we are at the correct stream position
 	seekPos := p.state.trackPosition()
 	seekPos = max(0, min(seekPos, int64(p.primaryStream.Media.Duration())))
-	if err := p.player.SeekMs(seekPos); err != nil {
+	if p.app.cfg.AudioBackend == output.BackendPipePassthrough && seekPos > 0 {
+		// A passthrough source reports the bytes it has SERVED, and the
+		// consumer behind the pipe holds an unknown lead of them, so the
+		// state position (wall clock since the last report) is routinely
+		// several seconds behind it with nothing to correct. Re-asserting it
+		// here, now that a passthrough source can jump, threw the listener
+		// back by that whole lead on every resume (live Portable 2026-12-01:
+		// a resume right after a seek jumped from 133 s back to 123 s). Only
+		// an explicit seek moves a passthrough stream; a restart to zero is
+		// still re-asserted, as before.
+		seekPos = -1
+	}
+	if seekPos < 0 {
+		p.app.log.Debugf("passthrough: playing on from the stream's current position")
+	} else if err := p.player.SeekMs(seekPos); err != nil {
 		// A passthrough source can only restart, never jump mid-stream. When
 		// the stored position cannot be honored, starting playback where the
 		// stream actually is beats not starting at all: failing here left
