@@ -45,6 +45,10 @@ Candidates for upstreaming; kept as focused commits:
   instead of being re-selected, which busy-spun at 100% CPU.
 - dealer: reconnection never gives up (capped interval instead of a
   ~15 minute budget) and runs with a real timeout context.
+- dealer: the first connect of a new session gets two quick retries
+  (0.5 s, 1.5 s). One EOF during the websocket handshake used to close the
+  whole session, and the Spotify app re-sent its zeroconf login only about
+  30 seconds later, so switching playback to the device took that long.
 - tracks: a paged list whose pages could not be fetched no longer panics with
   "invalid paged list position: -1" (upstream issue #324); the daemon stops
   playback cleanly instead.
