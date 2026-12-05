@@ -91,3 +91,46 @@ func TestCloseCancelsReconnectBackoff(t *testing.T) {
 		t.Fatal("reconnect backoff kept running after Close")
 	}
 }
+
+// A single transient failure of the first connect (live: EOF while sending the
+// websocket handshake) must not cost the whole session: the next attempt runs.
+func TestRetryFirstConnectRecoversFromOneFailure(t *testing.T) {
+	calls := 0
+	retries := 0
+	err := retryFirstConnect(context.Background(), make(chan struct{}), []time.Duration{time.Millisecond, time.Millisecond},
+		func(int, error) { retries++ },
+		func(context.Context) error {
+			calls++
+			if calls == 1 {
+				return errors.New("EOF")
+			}
+			return nil
+		})
+	if err != nil {
+		t.Fatalf("expected the retry to connect, got %v", err)
+	}
+	if calls != 2 || retries != 1 {
+		t.Fatalf("expected 2 attempts and 1 retry, got %d and %d", calls, retries)
+	}
+}
+
+func TestRetryFirstConnectGivesUpAfterTheDelays(t *testing.T) {
+	calls := 0
+	err := retryFirstConnect(context.Background(), make(chan struct{}), []time.Duration{time.Millisecond, time.Millisecond},
+		func(int, error) {},
+		func(context.Context) error { calls++; return errors.New("unreachable") })
+	if err == nil || calls != 3 {
+		t.Fatalf("expected 3 failed attempts and an error, got %d and %v", calls, err)
+	}
+}
+
+func TestRetryFirstConnectStopsWhenTheDealerCloses(t *testing.T) {
+	done := make(chan struct{})
+	calls := 0
+	err := retryFirstConnect(context.Background(), done, []time.Duration{time.Hour},
+		func(int, error) { close(done) },
+		func(context.Context) error { calls++; return errors.New("unreachable") })
+	if !errors.Is(err, ErrDealerClosed) || calls != 1 {
+		t.Fatalf("expected ErrDealerClosed after 1 attempt, got %d and %v", calls, err)
+	}
+}
