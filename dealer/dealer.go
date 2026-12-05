@@ -85,7 +85,42 @@ func (d *Dealer) Connect(ctx context.Context) error {
 		return nil
 	}
 
-	return d.connect(ctx)
+	return retryFirstConnect(ctx, d.done, firstConnectDelays, func(attempt int, err error) {
+		d.log.WithError(err).Warnf("dealer connect attempt %d failed, retrying", attempt)
+	}, d.connect)
+}
+
+// firstConnectDelays are the pauses between the attempts of the FIRST dealer
+// connect. Without them a single transient failure (an EOF while the websocket
+// handshake is sent, seen live on a speaker) closes the whole new session, and
+// the Spotify app only re-sends its zeroconf login about 30 seconds later, so a
+// switch to this device takes that long. A short retry here costs a couple of
+// seconds at most and still fails fast when Spotify is really unreachable.
+var firstConnectDelays = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
+
+// retryFirstConnect runs connect once, then once more after each delay while
+// it keeps failing. It stops early when ctx ends or done is closed.
+func retryFirstConnect(ctx context.Context, done <-chan struct{}, delays []time.Duration, onRetry func(attempt int, err error), connect func(context.Context) error) error {
+	err := connect(ctx)
+	for i, delay := range delays {
+		if err == nil {
+			return nil
+		}
+		onRetry(i+1, err)
+
+		t := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return err
+		case <-done:
+			t.Stop()
+			return ErrDealerClosed
+		case <-t.C:
+		}
+		err = connect(ctx)
+	}
+	return err
 }
 
 func (d *Dealer) connect(ctx context.Context) error {
