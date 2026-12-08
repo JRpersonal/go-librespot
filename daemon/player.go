@@ -170,6 +170,11 @@ type AppPlayer struct {
 	// keyDenial counts audio-key refusals in a row and holds back new loads
 	// after a run of them, see key_denial.go.
 	keyDenial keyDenialState
+
+	// consecutiveKeyRefusals counts the audio keys Spotify refused in a row, so
+	// that advancing past them can back off, see keyRefusalBackoff. Reset by any
+	// load that does not end in a refused key.
+	consecutiveKeyRefusals int
 }
 
 // requestLogout hands this player back to the daemon to be torn down. With
@@ -967,6 +972,24 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 		})
 
 		return nil, errReplyDeferred
+	case ApiRequestTypeSearchTracks, ApiRequestTypeSearchAlbums, ApiRequestTypeSearchArtists,
+		ApiRequestTypeSearchPlaylists, ApiRequestTypeSearchShows, ApiRequestTypeSearchEpisodes,
+		ApiRequestTypeSearchSuggestions:
+		// Opt-in: pathfinder is an internal service whose persisted queries
+		// Spotify changes at will.
+		if !p.app.cfg.Search.Enabled {
+			return nil, ErrNotFound
+		}
+
+		// A search touches no player state either.
+		data := req.Data.(ApiRequestDataSearch)
+		reply := apiReply(req)
+		query, imageUrl := p.sess.Spclient().PathfinderQuery, newSearchImageUrlFunc(p.app.cfg.ImageSize)
+		p.goDetached(searchTimeout, func(ctx context.Context) {
+			reply.done(runSearch(ctx, query, imageUrl, req.Type, data))
+		})
+
+		return nil, errReplyDeferred
 	case ApiRequestTypeSetLiked:
 		data := req.Data.(ApiSetLiked)
 		reply := apiReply(req)
@@ -1013,6 +1036,35 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 			}
 
 			p.app.contextLists.invalidate(data.PlaylistUri)
+			reply.done(nil, nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypePlaylistCreate:
+		data := req.Data.(ApiPlaylistCreate)
+		reply := apiReply(req)
+		spc, username := p.sess.Spclient(), p.sess.Username()
+		p.goDetached(libraryRequestTimeout, func(ctx context.Context) {
+			uri, err := createPlaylist(ctx, spc, username, data.Name)
+			if err != nil {
+				reply.done(nil, libraryError("failed creating playlist", err))
+				return
+			}
+
+			reply.done(&ApiPlaylistCreated{Uri: uri}, nil)
+		})
+
+		return nil, errReplyDeferred
+	case ApiRequestTypePlaylistRemove:
+		data := req.Data.(ApiPlaylistRemove)
+		reply := apiReply(req)
+		spc, username := p.sess.Spclient(), p.sess.Username()
+		p.goDetached(libraryRequestTimeout, func(ctx context.Context) {
+			if err := removeFromLibrary(ctx, spc, username, data.PlaylistUri); err != nil {
+				reply.done(nil, libraryError("failed removing playlist from library", err))
+				return
+			}
+
 			reply.done(nil, nil)
 		})
 

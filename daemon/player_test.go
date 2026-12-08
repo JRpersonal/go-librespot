@@ -35,7 +35,7 @@ func newTestAppPlayer(t *testing.T) *AppPlayer {
 	prefetchTimer.Stop()
 
 	p := &AppPlayer{
-		app:    &App{log: log, server: &recordingApiServer{ApiServer: server}, mpris: mpris.DummyServer{}},
+		app:    &App{cfg: &Config{}, log: log, server: &recordingApiServer{ApiServer: server}, mpris: mpris.DummyServer{}},
 		state:  &State{device: &connectpb.DeviceInfo{}},
 		player: closedPlayer(t),
 		// Neither lane is started, so the work a command provokes stays in
