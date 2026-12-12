@@ -116,3 +116,21 @@ func TestHTTPErrorRetryable(t *testing.T) {
 		require.Equal(t, want, (&HTTPError{StatusCode: status}).Retryable(), "%d", status)
 	}
 }
+
+// A fork logs in with another account's credential and leaves the original as
+// it was: the session keeps its own login and token.
+func TestForkLogsInOnItsOwn(t *testing.T) {
+	c, calls := newTestLogin5(t, okAnswer(t))
+
+	f := c.Fork()
+	require.NoError(t, login(f, context.Background()))
+	require.Equal(t, int32(1), calls.Load(), "the fork uses the same endpoint")
+	require.Equal(t, "user", f.Username())
+	token, err := f.AccessToken()(context.Background(), false)
+	require.NoError(t, err)
+	require.Equal(t, "token", token)
+
+	c.loginOkLock.RLock()
+	defer c.loginOkLock.RUnlock()
+	require.Nil(t, c.loginOk, "the original holds no login")
+}
