@@ -931,6 +931,17 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 		})
 
 		return nil, errReplyDeferred
+	case ApiRequestTypeTokenForAccount:
+		// Another account's token: a Login5 of its own, off the loop like the
+		// session's token, and nothing of this session changes.
+		data := req.Data.(ApiTokenForAccount)
+		reply := apiReply(req)
+		mint := p.accountTokenMinter()
+		p.goDetached(accountTokenTimeout, func(ctx context.Context) {
+			reply.done(tokenForAccountReply(mint(ctx, data.Username, data.Data)))
+		})
+
+		return nil, errReplyDeferred
 	case ApiRequestTypeLibraryPlaylists:
 		// Like the token, the rootlist touches no player state, so the loop
 		// does not wait on the playlist service for it.
