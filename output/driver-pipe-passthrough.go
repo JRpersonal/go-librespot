@@ -31,6 +31,9 @@ type pipePassthroughOutput struct {
 
 	paused bool
 	closed bool
+	// writing is set while outputLoop is in a pipe write. The write runs
+	// without the lock, so that Pause does not wait for the consumer.
+	writing bool
 
 	volumeUpdate chan float32
 	err          chan error
@@ -90,8 +93,30 @@ func (out *pipePassthroughOutput) outputLoop() {
 
 		n, err := out.reader.ReadBytes(buf)
 
+		if errors.Is(err, io.EOF) {
+			// Reached EOF, move to a "paused" state. Before the write below,
+			// which gives up the lock: a Resume that arrives during the write
+			// must not be undone after it.
+			out.paused = true
+		}
+
 		if n > 0 {
-			if _, werr := out.file.Write(buf[:n]); werr != nil {
+			// A consumer that paces itself leaves the pipe full, so this write
+			// can block for seconds. Holding the lock through it made Pause,
+			// and with it the player's whole command loop, wait as long.
+			out.writing = true
+			out.lock.Unlock()
+			_, werr := out.file.Write(buf[:n])
+			out.lock.Lock()
+			out.writing = false
+			out.cond.Broadcast()
+
+			if out.closed {
+				out.lock.Unlock()
+				break
+			}
+
+			if werr != nil {
 				out.err <- werr
 				out.closed = true
 				out.lock.Unlock()
@@ -99,10 +124,7 @@ func (out *pipePassthroughOutput) outputLoop() {
 			}
 		}
 
-		if errors.Is(err, io.EOF) {
-			// Reached EOF, move to a "paused" state.
-			out.paused = true
-		} else if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			// Got some other error. Close the output and report the error.
 			out.err <- err
 			out.closed = true
@@ -125,7 +147,7 @@ func (out *pipePassthroughOutput) Pause() error {
 	}
 
 	out.paused = true
-	out.cond.Signal()
+	out.cond.Broadcast()
 	return nil
 }
 
@@ -138,7 +160,7 @@ func (out *pipePassthroughOutput) Resume() error {
 	}
 
 	out.paused = false
-	out.cond.Signal()
+	out.cond.Broadcast()
 	return nil
 }
 
@@ -178,6 +200,15 @@ func (out *pipePassthroughOutput) Close() error {
 		return nil
 	}
 
+	out.closed = true
+	out.cond.Broadcast()
+
+	// Let a write in flight finish first: the next output opens the same pipe,
+	// and the tail of this one must not land in the middle of it.
+	for out.writing {
+		out.cond.Wait()
+	}
+
 	_ = out.file.Close()
 
 	// Also close the source reader when it supports it, so a goroutine
@@ -186,9 +217,6 @@ func (out *pipePassthroughOutput) Close() error {
 	if c, ok := out.reader.(io.Closer); ok {
 		_ = c.Close()
 	}
-
-	out.closed = true
-	out.cond.Signal()
 
 	return nil
 }
