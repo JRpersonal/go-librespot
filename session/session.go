@@ -3,8 +3,10 @@ package session
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	librespot "github.com/devgianlu/go-librespot"
 	"github.com/devgianlu/go-librespot/events"
@@ -215,6 +217,30 @@ func NewSessionFromOptions(ctx context.Context, opts *Options) (*Session, error)
 	}
 
 	return &s, nil
+}
+
+// ErrCredentialAccountMismatch reports that a stored credential logged in as
+// another account than the one it was handed in for.
+var ErrCredentialAccountMismatch = errors.New("the credential belongs to another account")
+
+// AccessTokenFor mints an access token for another account from its stored
+// credential (the reusable blob a session persists), on a Login5 of its own.
+// This session is not touched: no access point connection is made for the
+// other account and no Connect device is registered, so its other devices see
+// nothing. The token lets a controller that keeps several household logins
+// ask the Web API about one of them without switching the daemon to it. The
+// login must name the account it was asked for, so an answer is never filed
+// under the wrong account.
+func (s *Session) AccessTokenFor(ctx context.Context, username string, data []byte) (string, error) {
+	l5 := s.login5.Fork()
+	if err := l5.Login(ctx, &credentialspb.StoredCredential{Username: username, Data: data}); err != nil {
+		return "", err
+	}
+	if got := l5.Username(); !strings.EqualFold(got, username) {
+		return "", fmt.Errorf("%w: asked for %s, logged in as %s", ErrCredentialAccountMismatch,
+			librespot.ObfuscateUsername(username), librespot.ObfuscateUsername(got))
+	}
+	return l5.AccessToken()(ctx, false)
 }
 
 func (s *Session) Close() {

@@ -77,6 +77,17 @@ Candidates for upstreaming; kept as focused commits:
   (`play_shuffle_context` for the above), answered with or without a session.
   An older build decodes unknown request fields away silently, so a client
   checks this before relying on one.
+- `POST /token/account` (`{"username": ..., "data": <base64>}`) mints an
+  access token for ANOTHER account from its stored credential (the reusable
+  blob the daemon persists as `credentials`), on a Login5 of its own
+  (`login5.Login5.Fork`) with the session's device id and client token. The
+  session is not touched: no access point connection, no Connect device for
+  the other account, nothing persisted. 403 when Spotify refuses the
+  credential or it logs in as another account, 204 without a session. Listed
+  in `features` as `token_for_account`. STR uses it to ask the Web API
+  (`GET /v1/me/player`) whether another household account is playing on one
+  of its own devices before a preset key switches the daemon to it, so a key
+  press does not stop that person's phone.
 
 ## Merging upstream: what has to be checked by hand
 

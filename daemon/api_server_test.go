@@ -138,6 +138,7 @@ var endpointMethods = map[string][]string{
 	"/status":                         {http.MethodGet},
 	"/auth/code":                      {http.MethodGet},
 	"/token":                          {http.MethodPost},
+	"/token/account":                  {http.MethodPost},
 	"/set_device_name":                {http.MethodPost},
 	"/player/play":                    {http.MethodPost},
 	"/player/resume":                  {http.MethodPost},
@@ -198,7 +199,7 @@ func TestApiRoot(t *testing.T) {
 	resp := ts.do(http.MethodGet, "/", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "application/json", resp.Header.Get("Content-Type"))
-	require.JSONEq(t, `{"playback_ready":true,"features":["play_shuffle_context"]}`, body(t, resp))
+	require.JSONEq(t, `{"playback_ready":true,"features":["play_shuffle_context","token_for_account"]}`, body(t, resp))
 
 	require.Equal(t, ApiRequestTypeRoot, ts.request().Type)
 }
@@ -417,6 +418,44 @@ func TestApiSimpleCommands(t *testing.T) {
 			resp := ts.do(http.MethodPost, path, nil)
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 			require.Equal(t, want, ts.request().Type)
+		})
+	}
+}
+
+// /token/account hands the credential to the daemon as sent, and refuses a
+// request without an account or a credential before the daemon is involved.
+func TestApiTokenForAccount(t *testing.T) {
+	t.Run("forwards the credential", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) { return &ApiToken{Token: "tok"}, nil })
+
+		resp := ts.do(http.MethodPost, "/token/account", map[string]any{"username": " other ", "data": "YmxvYg=="})
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+		require.JSONEq(t, `{"token":"tok"}`, body(t, resp))
+
+		req := ts.request()
+		require.Equal(t, ApiRequestTypeTokenForAccount, req.Type)
+		require.Equal(t, ApiTokenForAccount{Username: "other", Data: []byte("blob")}, req.Data)
+	})
+
+	t.Run("a refused credential is 403", func(t *testing.T) {
+		ts := newTestServer(t, func(ApiRequest) (any, error) { return nil, ErrForbidden })
+
+		resp := ts.do(http.MethodPost, "/token/account", map[string]any{"username": "other", "data": "YmxvYg=="})
+		require.Equal(t, http.StatusForbidden, resp.StatusCode)
+	})
+
+	for name, payload := range map[string]any{
+		"no body":       nil,
+		"no username":   map[string]any{"data": "YmxvYg=="},
+		"no credential": map[string]any{"username": "other"},
+		"not json":      "{",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ts := newTestServer(t, okReply)
+
+			resp := ts.do(http.MethodPost, "/token/account", payload)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+			ts.requireNoRequest()
 		})
 	}
 }

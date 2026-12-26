@@ -410,7 +410,7 @@ type ApiRepeatTrack struct {
 
 // ApiRoot API reachability and playback readiness
 type ApiRoot struct {
-	// Features Optional API behaviour this build supports, so a client can tell it apart from an older build that would ignore the request. Answered with or without a session. "play_shuffle_context": /player/play takes shuffle_context.
+	// Features Optional API behaviour this build supports, so a client can tell it apart from an older build that would ignore the request. Answered with or without a session. "play_shuffle_context": /player/play takes shuffle_context. "token_for_account": POST /token/account mints a token for another stored credential.
 	Features []string `json:"features"`
 
 	// PlaybackReady Whether the daemon is fully bootstrapped and ready to accept /player/play
@@ -663,6 +663,15 @@ type ApiToken struct {
 	Token string `json:"token"`
 }
 
+// ApiTokenForAccount A stored credential to mint an access token with
+type ApiTokenForAccount struct {
+	// Data The stored credential, base64 encoded
+	Data []byte `json:"data"`
+
+	// Username The account the credential belongs to
+	Username string `json:"username"`
+}
+
 // ApiTrack A track or podcast episode
 type ApiTrack struct {
 	// AlbumCoverUrl Album cover URL
@@ -912,6 +921,9 @@ type PlayerSetVolumeJSONRequestBody = ApiSetVolume
 // SetDeviceNameJSONRequestBody defines body for SetDeviceName for application/json ContentType.
 type SetDeviceNameJSONRequestBody = ApiSetDeviceName
 
+// GetTokenForAccountJSONRequestBody defines body for GetTokenForAccount for application/json ContentType.
+type GetTokenForAccountJSONRequestBody = ApiTokenForAccount
+
 // ServerInterface represents all server handlers.
 type ServerInterface interface {
 
@@ -1043,6 +1055,9 @@ type ServerInterface interface {
 
 	// (POST /token)
 	GetToken(w http.ResponseWriter, r *http.Request)
+
+	// (POST /token/account)
+	GetTokenForAccount(w http.ResponseWriter, r *http.Request)
 }
 
 // ServerInterfaceWrapper converts contexts to parameters.
@@ -2038,6 +2053,20 @@ func (siw *ServerInterfaceWrapper) GetToken(w http.ResponseWriter, r *http.Reque
 	handler.ServeHTTP(w, r)
 }
 
+// GetTokenForAccount operation middleware
+func (siw *ServerInterfaceWrapper) GetTokenForAccount(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.GetTokenForAccount(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 type UnescapedCookieParamError struct {
 	ParamName string
 	Err       error
@@ -2201,6 +2230,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("POST "+options.BaseURL+"/set_device_name", wrapper.SetDeviceName)
 	m.HandleFunc("GET "+options.BaseURL+"/status", wrapper.GetStatus)
 	m.HandleFunc("POST "+options.BaseURL+"/token", wrapper.GetToken)
+	m.HandleFunc("POST "+options.BaseURL+"/token/account", wrapper.GetTokenForAccount)
 
 	return m
 }

@@ -840,7 +840,8 @@ components:
             Optional API behaviour this build supports, so a client can tell
             it apart from an older build that would ignore the request.
             Answered with or without a session. "play_shuffle_context":
-            /player/play takes shuffle_context.
+            /player/play takes shuffle_context. "token_for_account": POST
+            /token/account mints a token for another stored credential.
           type: array
           items:
             type: string
@@ -982,6 +983,19 @@ components:
         token:
           description: The access token
           type: string
+    tokenForAccount:
+      x-go-name: ApiTokenForAccount
+      description: A stored credential to mint an access token with
+      type: object
+      required: [ username, data ]
+      properties:
+        username:
+          description: The account the credential belongs to
+          type: string
+        data:
+          description: The stored credential, base64 encoded
+          type: string
+          format: byte
     deviceAuth:
       x-go-name: ApiDeviceAuth
       description: The pairing details of an in-flight device authorization flow
@@ -1180,6 +1194,38 @@ paths:
                 $ref: '#/components/schemas/token'
         204:
           description: No active session
+  /token/account:
+    post:
+      operationId: getTokenForAccount
+      description: >-
+        Returns a Spotify access token for another account, minted with Login5
+        from that account's stored credential (the reusable blob the daemon
+        persists in its state as `credentials`). The active session is not
+        touched: no access point connection is made, no Connect device is
+        registered and nothing is persisted, so the account's other devices
+        see nothing of it. Lets a controller that keeps several household
+        logins ask the Web API about one of them (for example whether it is
+        playing elsewhere) without switching the daemon to it. Needs a session,
+        whose device id and client token the login is made with.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/tokenForAccount'
+      responses:
+        200:
+          description: Successful response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/token'
+        204:
+          description: No active session
+        400:
+          description: The username or the credential is missing
+        403:
+          description: Spotify refused the credential
   /auth/code:
     get:
       operationId: getAuthCode

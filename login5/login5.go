@@ -167,6 +167,22 @@ func (c *Login5) requestOnce(ctx context.Context, body []byte) (*pb.LoginRespons
 	return &protoResp, nil
 }
 
+// Fork returns a Login5 that talks to the same endpoint with the same HTTP
+// client, device id and client token, but holds no login of its own. Logging
+// it in with another account's stored credential mints that account's access
+// token without touching this one: the session keeps its login, and nothing is
+// connected or registered for the other account.
+func (c *Login5) Fork() *Login5 {
+	return &Login5{
+		log:         c.log,
+		baseUrl:     c.baseUrl,
+		client:      c.client,
+		newBackOff:  c.newBackOff,
+		deviceId:    c.deviceId,
+		clientToken: c.clientToken,
+	}
+}
+
 func (c *Login5) Login(ctx context.Context, credentials proto.Message) error {
 	c.loginOkLock.Lock()
 	defer c.loginOkLock.Unlock()
