@@ -161,11 +161,33 @@ func (z *Zeroconf) handleGetInfo(writer http.ResponseWriter, _ *http.Request) er
 	})
 }
 
+// clip bounds a value a client chose before it goes to the log.
+func clip(s string, n int) string {
+	if len(s) > n {
+		return s[:n]
+	}
+	return s
+}
+
 func (z *Zeroconf) handleAddUser(writer http.ResponseWriter, request *http.Request) error {
 	username, blobStr, clientKeyStr, deviceName := request.Form.Get("userName"), request.Form.Get("blob"), request.Form.Get("clientKey"), request.Form.Get("deviceName")
 	if len(username) == 0 {
 		return fmt.Errorf("missing username")
 	} else if len(blobStr) == 0 {
+		// Some Spotify apps send only a loginId at times. Say what did arrive,
+		// never the values: they name the account.
+		z.userLock.RLock()
+		sameUser := z.currentUser == username
+		otherUser := z.currentUser != "" && !sameUser
+		z.userLock.RUnlock()
+		z.log.WithField("client_version", clip(request.Form.Get("version"), 16)).
+			WithField("token_type", clip(request.Form.Get("tokenType"), 24)).
+			WithField("has_login_id", request.Form.Get("loginId") != "").
+			WithField("has_client_key", clientKeyStr != "").
+			WithField("user_is_active", sameUser).
+			WithField("other_user_active", otherUser).
+			WithField("app", clip(request.UserAgent(), 80)).
+			Warnf("zeroconf add user request carries no blob")
 		return fmt.Errorf("missing blob")
 	} else if len(clientKeyStr) == 0 {
 		return fmt.Errorf("missing client key")
