@@ -749,7 +749,8 @@ func highestQueueID(queued []*connectpb.ContextTrack) uint64 {
 
 // resolveContext resolves a context and walks it to the track playback should
 // start from. Runs on the loader lane: the list it builds is not the daemon's
-// until the result is applied. A trace, if given, reports where the walk ended.
+// until the result is applied. A trace, if given, names the
+// track to play when the context lacks it, and reports where the walk ended.
 func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, skipTo skipToFunc, trace *skipTrace, shuffle bool, queued []*connectpb.ContextTrack) (*tracks.List, *tracks.Snapshot, error) {
 	list, err := tracks.NewTrackListFromContext(ctx, log, sp, spotCtx)
 	if err != nil {
@@ -765,7 +766,7 @@ func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spcl
 		skipTo = func(*connectpb.ContextTrack) bool { return true }
 	}
 
-	if err := list.TrySeek(ctx, skipTo); err != nil {
+	if err := list.TrySeekOr(ctx, skipTo, trace.missing()); err != nil {
 		return nil, nil, fmt.Errorf("failed seeking to track: %w", err)
 	}
 	trace.report(log, list)

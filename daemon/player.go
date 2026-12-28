@@ -546,11 +546,11 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 		var skipTo skipToFunc
 		var trace *skipTrace
 		if len(req.Command.Options.SkipTo.TrackUri) > 0 || len(req.Command.Options.SkipTo.TrackUid) > 0 || req.Command.Options.SkipTo.TrackIndex > 0 {
+			trace = newSkipTrace(req)
+
 			index := -1
 			skipTo = func(track *connectpb.ContextTrack) bool {
-				if len(req.Command.Options.SkipTo.TrackUid) > 0 && req.Command.Options.SkipTo.TrackUid == track.Uid {
-					return true
-				} else if len(req.Command.Options.SkipTo.TrackUri) > 0 && req.Command.Options.SkipTo.TrackUri == track.Uri {
+				if trace.matches(track) {
 					return true
 					// the following length checks are needed, because the TrackIndex corresponds to an offset relative to the current playlist or album
 					// If there are multiple albums in the current context (e.g. when starting from an artists page, the TrackIndex would indicate, that
@@ -563,7 +563,6 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 				}
 			}
 
-			trace = newSkipTrace(req)
 			skipTo = trace.watch(skipTo)
 		}
 

@@ -68,8 +68,23 @@ func (tl *List) Metadata() map[string]string {
 	return tl.ctx.Metadata()
 }
 
+// TrySeek positions the list at the first track f accepts, or at the start of
+// the context when there is none.
 func (tl *List) TrySeek(ctx context.Context, f func(track *connectpb.ContextTrack) bool) error {
+	return tl.TrySeekOr(ctx, f, nil)
+}
+
+// TrySeekOr is TrySeek for a caller that knows which track it is looking for:
+// when the bounded seek cannot find it, missing is played ahead of the context,
+// as TrySeekTo does. With a nil missing the context plays from its start.
+func (tl *List) TrySeekOr(ctx context.Context, f func(track *connectpb.ContextTrack) bool, missing *connectpb.ContextTrack) error {
 	if err := tl.Seek(ctx, f); err != nil {
+		if missing != nil {
+			tl.log.WithError(err).Warnf("failed seeking to track in context %s, playing it ahead of the context", tl.ctx.Uri())
+			tl.tracks.moveInjected(missing)
+			return nil
+		}
+
 		tl.log.WithError(err).Warnf("failed seeking to track in context %s", tl.ctx.Uri())
 
 		err = tl.tracks.moveStart(ctx)
