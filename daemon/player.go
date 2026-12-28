@@ -544,6 +544,7 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 		}
 
 		var skipTo skipToFunc
+		var trace *skipTrace
 		if len(req.Command.Options.SkipTo.TrackUri) > 0 || len(req.Command.Options.SkipTo.TrackUid) > 0 || req.Command.Options.SkipTo.TrackIndex > 0 {
 			index := -1
 			skipTo = func(track *connectpb.ContextTrack) bool {
@@ -561,9 +562,12 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 					return false
 				}
 			}
+
+			trace = newSkipTrace(req)
+			skipTo = trace.watch(skipTo)
 		}
 
-		p.loadContext(req.Command.Context, skipTo, req.Command.Options.InitiallyPaused, true, func(err error) {
+		p.loadContext(req.Command.Context, skipTo, trace, req.Command.Options.InitiallyPaused, true, func(err error) {
 			if err != nil {
 				p.app.log.WithError(err).Warn("failed loading context for play command")
 			}
@@ -869,7 +873,7 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 						p.setLoadShuffle(spotCtx, *data.ShuffleContext)
 					}
 
-					p.loadContext(spotCtx, skipTo, loadPaused, true, func(err error) {
+					p.loadContext(spotCtx, skipTo, nil, loadPaused, true, func(err error) {
 						if err != nil {
 							p.app.log.WithError(err).Warn("failed loading context")
 							return

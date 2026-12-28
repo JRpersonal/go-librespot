@@ -730,7 +730,7 @@ func TestStartingAContextKeepsTheQueue(t *testing.T) {
 	}
 	queued := []*connectpb.ContextTrack{{Uri: queuedUri, Uid: "q0", Metadata: map[string]string{"is_queued": "true"}}}
 
-	_, snap, err := resolveContext(t.Context(), &librespot.NullLogger{}, nil, spotCtx, nil, false, queued)
+	_, snap, err := resolveContext(t.Context(), &librespot.NullLogger{}, nil, spotCtx, nil, nil, false, queued)
 	require.NoError(t, err)
 
 	require.Equal(t, jamTrackUri, snap.Current.GetUri())

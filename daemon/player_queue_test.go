@@ -238,7 +238,7 @@ func TestQueueEventOutsideAWindow(t *testing.T) {
 	}{
 		"stopped": {func(t *testing.T, p *AppPlayer) { p.stopPlayback() }, 2},
 		"context started": {func(t *testing.T, p *AppPlayer) {
-			p.loadContext(&connectpb.Context{Uri: "spotify:unsupported:37i9dQZF1DX8vwRmUsEIMT"}, nil, false, true, func(error) {})
+			p.loadContext(&connectpb.Context{Uri: "spotify:unsupported:37i9dQZF1DX8vwRmUsEIMT"}, nil, nil, false, true, func(error) {})
 			runQueuedJob(t, p)
 		}, 2},
 		// The track handed over, then nothing once the context fails.

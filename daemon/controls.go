@@ -366,7 +366,7 @@ func (p *AppPlayer) setLoadShuffle(spotCtx *connectpb.Context, shuffle bool) {
 // here, so controllers see the new context immediately; resolving the context
 // and walking it to the starting track runs on the loader lane, and the track
 // it lands on is loaded once it has.
-func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, paused, drop bool, then func(error)) {
+func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, trace *skipTrace, paused, drop bool, then func(error)) {
 	p.state.setPaused(paused)
 
 	sessionId := make([]byte, 16)
@@ -425,7 +425,7 @@ func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, p
 		class: classLoad,
 		gen:   p.loadGen,
 		run: func(ctx context.Context) loaderResult {
-			list, snap, err := resolveContext(ctx, p.app.log, p.sess.Spclient(), spotCtx, skipTo, shuffle, queued)
+			list, snap, err := resolveContext(ctx, p.app.log, p.sess.Spclient(), spotCtx, skipTo, trace, shuffle, queued)
 			if err != nil {
 				return loaderResult{
 					err:    err,
@@ -749,8 +749,8 @@ func highestQueueID(queued []*connectpb.ContextTrack) uint64 {
 
 // resolveContext resolves a context and walks it to the track playback should
 // start from. Runs on the loader lane: the list it builds is not the daemon's
-// until the result is applied.
-func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, skipTo skipToFunc, shuffle bool, queued []*connectpb.ContextTrack) (*tracks.List, *tracks.Snapshot, error) {
+// until the result is applied. A trace, if given, reports where the walk ended.
+func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spclient, spotCtx *connectpb.Context, skipTo skipToFunc, trace *skipTrace, shuffle bool, queued []*connectpb.ContextTrack) (*tracks.List, *tracks.Snapshot, error) {
 	list, err := tracks.NewTrackListFromContext(ctx, log, sp, spotCtx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed creating track list: %w", err)
@@ -768,6 +768,7 @@ func resolveContext(ctx context.Context, log librespot.Logger, sp *spclient.Spcl
 	if err := list.TrySeek(ctx, skipTo); err != nil {
 		return nil, nil, fmt.Errorf("failed seeking to track: %w", err)
 	}
+	trace.report(log, list)
 
 	if err := list.ToggleShuffle(ctx, shuffle); err != nil {
 		return nil, nil, fmt.Errorf("failed shuffling context: %w", err)
@@ -1741,7 +1742,7 @@ func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(b
 				}
 
 				p.app.log.Debugf("resolved autoplay station: %s", spotCtx.Uri)
-				p.loadContext(spotCtx, func(_ *connectpb.ContextTrack) bool { return true }, false, drop, func(err error) {
+				p.loadContext(spotCtx, func(_ *connectpb.ContextTrack) bool { return true }, nil, false, drop, func(err error) {
 					if err != nil {
 						p.app.log.WithError(err).Warnf("failed loading station for %s", contextUri)
 						then(false, nil)
