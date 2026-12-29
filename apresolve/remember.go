@@ -20,6 +20,11 @@ import (
 // time each, the directory's answer is waited for. Only when the directory
 // cannot be reached at all are the remembered ones used instead.
 
+// failedLookupHold is how long after a failed background lookup the remembered
+// endpoints are used without asking the directory again: asking a directory
+// that hangs costs half a minute each time.
+const failedLookupHold = time.Minute
+
 // Store keeps the directory's last answer between runs.
 type Store interface {
 	// LoadEndpoints returns nil without an error when nothing is stored.
@@ -56,6 +61,16 @@ func (r *ApResolver) UseStore(store Store) {
 	r.remembered = &known
 }
 
+// FetchAhead is FetchAll that does not wait when there are remembered
+// endpoints to log in with meanwhile.
+func (r *ApResolver) FetchAhead(ctx context.Context) error {
+	if r.remembered == nil {
+		return r.fetchAll(ctx)
+	}
+	r.fetchInBackground(ctx)
+	return nil
+}
+
 func (r *ApResolver) fetchAll(ctx context.Context) error {
 	start := time.Now()
 	if err := r.fetchUrls(ctx, endpointTypeAccesspoint, endpointTypeDealer, endpointTypeSpclient); err != nil {
@@ -66,24 +81,44 @@ func (r *ApResolver) fetchAll(ctx context.Context) error {
 	return nil
 }
 
+// fetchInBackground starts a lookup unless one is running.
 func (r *ApResolver) fetchInBackground(ctx context.Context) {
 	done := make(chan struct{})
 
 	r.endpointsLock.Lock()
 	if r.pending != nil {
-		r.endpointsLock.Unlock()
-		return
+		select {
+		case <-r.pending:
+		default:
+			r.endpointsLock.Unlock()
+			return
+		}
 	}
 	r.pending = done
 	r.endpointsLock.Unlock()
 
 	go func() {
 		defer close(done)
-		if err := r.fetchAll(ctx); err != nil {
-			// Whoever needs an address asks again, see get.
+		// The caller's context may be that of a single dial. The HTTP client
+		// has a timeout of its own.
+		err := r.fetchAll(context.WithoutCancel(ctx))
+
+		r.endpointsLock.Lock()
+		r.failedAt = time.Time{}
+		if err != nil {
+			r.failedAt = time.Now()
+		}
+		r.endpointsLock.Unlock()
+		if err != nil {
 			r.log.WithError(err).Warn("failed asking the endpoint directory in the background")
 		}
 	}()
+}
+
+func (r *ApResolver) failedJustNow() bool {
+	r.endpointsLock.RLock()
+	defer r.endpointsLock.RUnlock()
+	return !r.failedAt.IsZero() && time.Since(r.failedAt) < failedLookupHold
 }
 
 // waitPending waits for the background lookup, if there is one.
@@ -107,7 +142,7 @@ func (r *ApResolver) earlyAccesspoint() (string, bool) {
 	r.endpointsLock.RLock()
 	defer r.endpointsLock.RUnlock()
 
-	if r.pending == nil || r.remembered == nil {
+	if r.pending == nil || r.remembered == nil || len(r.endpoints[endpointTypeAccesspoint]) > 0 {
 		return "", false
 	}
 	select {

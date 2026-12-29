@@ -103,8 +103,9 @@ The endpoint directory (apresolve.spotify.com) is the first request of every
 start and takes two to three seconds on a speaker, with the login waiting for
 it. Its last answer is kept in `endpoints.json` next to `state.json`. The next
 start dials the remembered accesspoint at once and asks the directory in the
-background. The remembered one is dialled once, for five seconds at most;
-every further attempt, the dealer and the spclient wait for the directory. If
+background. The remembered one is tried once, for ten seconds at most;
+every further attempt, the dealer and the spclient wait for the directory. In
+a running daemon expired endpoints stay in use while they are asked for again. If
 the directory is unreachable the remembered endpoints stand in for it. Delete
 the file to go back to a start that waits.
 

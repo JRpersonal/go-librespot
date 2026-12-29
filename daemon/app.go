@@ -58,6 +58,10 @@ type App struct {
 	stateMu   sync.Mutex
 	saving    bool
 	saveDirty bool
+	// switching holds back requestPersist while POST /account/switch logs in:
+	// the client has put the new credentials into the state file already, for
+	// the restart it falls back to, and a save would put the old ones back.
+	switching bool
 
 	// volume is the last volume set while this process runs, in the range
 	// 0..player.MaxStateVolume. Unlike a session's own, it outlives sessions,
@@ -253,7 +257,7 @@ func (app *App) persistState() error {
 func (app *App) requestPersist() {
 	app.stateMu.Lock()
 	app.saveDirty = true
-	if app.saving {
+	if app.saving || app.switching {
 		app.stateMu.Unlock()
 		return
 	}
@@ -558,7 +562,13 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 		}
 	}
 
-	if err := app.resolver.FetchAll(ctx); err != nil {
+	// Without a login to go on with there is nothing to gain from not waiting,
+	// and a start with the network still down has to fail here to be retried.
+	fetch := app.resolver.FetchAll
+	if len(app.state.Credentials.Data) > 0 {
+		fetch = app.resolver.FetchAhead
+	}
+	if err := fetch(ctx); err != nil {
 		return fmt.Errorf("failed getting endpoints from resolver: %w", err)
 	}
 

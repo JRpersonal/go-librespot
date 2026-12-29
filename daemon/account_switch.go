@@ -30,6 +30,15 @@ func (app *App) switchAccount(ctx context.Context, data ApiSwitchAccount, setSes
 	app.loginMu.Lock()
 	defer app.loginMu.Unlock()
 
+	app.stateMu.Lock()
+	app.switching = true
+	app.stateMu.Unlock()
+	defer func() {
+		app.stateMu.Lock()
+		app.switching = false
+		app.stateMu.Unlock()
+	}()
+
 	start := time.Now()
 	next, err := app.newAppPlayer(ctx, session.StoredCredentials{Username: data.Username, Data: data.Data})
 	if err != nil {
@@ -38,6 +47,11 @@ func (app *App) switchAccount(ctx context.Context, data ApiSwitchAccount, setSes
 	if next.sess.Username() != data.Username {
 		next.Close()
 		return switchAccountError(session.ErrCredentialAccountMismatch)
+	}
+	// Run would do this, after the old session is gone.
+	if err := next.sess.Dealer().Connect(next.ctx); err != nil {
+		next.Close()
+		return switchAccountError(fmt.Errorf("failed connecting to dealer: %w", err))
 	}
 
 	if app.cfg.Credentials.Zeroconf.PersistCredentials {

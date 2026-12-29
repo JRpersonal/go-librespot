@@ -57,7 +57,7 @@ func TestRememberedAccesspointDoesNotWaitForTheDirectory(t *testing.T) {
 	store := &memStore{data: []byte(oldEndpoints)}
 	r, release := directory(t, store, http.StatusOK)
 
-	require.NoError(t, r.FetchAll(ctx))
+	require.NoError(t, r.FetchAhead(ctx))
 	ap, err := r.GetAccesspoint(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "old:4070", ap(ctx), "handed out while the directory is still silent")
@@ -93,7 +93,7 @@ func TestRememberedEndpointsStandInForAnUnreachableDirectory(t *testing.T) {
 	r, release := directory(t, store, http.StatusBadGateway)
 	close(release)
 
-	require.NoError(t, r.FetchAll(ctx))
+	require.NoError(t, r.FetchAhead(ctx))
 	dealer, err := r.GetDealer(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "old-dealer:443", dealer(ctx))
@@ -112,7 +112,7 @@ func TestWithoutRememberedEndpointsTheDirectoryIsWaitedFor(t *testing.T) {
 			r, release := directory(t, store, http.StatusOK)
 			close(release)
 
-			require.NoError(t, r.FetchAll(ctx))
+			require.NoError(t, r.FetchAhead(ctx))
 			ap, err := r.GetAccesspoint(ctx)
 			require.NoError(t, err)
 			require.Equal(t, "new1:4070", ap(ctx))
@@ -123,7 +123,7 @@ func TestWithoutRememberedEndpointsTheDirectoryIsWaitedFor(t *testing.T) {
 	t.Run("directory unreachable", func(t *testing.T) {
 		r, release := directory(t, &memStore{}, http.StatusBadGateway)
 		close(release)
-		require.Error(t, r.FetchAll(context.Background()))
+		require.Error(t, r.FetchAhead(context.Background()))
 	})
 }
 
@@ -132,8 +132,59 @@ func TestReorderedEndpointsAreNotStoredAgain(t *testing.T) {
 	r, release := directory(t, store, http.StatusOK)
 	close(release)
 
-	require.NoError(t, r.FetchAll(context.Background()))
+	require.NoError(t, r.FetchAhead(context.Background()))
 	_, err := r.GetDealer(context.Background())
 	require.NoError(t, err)
 	require.Zero(t, store.saves)
+}
+
+// A daemon that has been up for hours switches the account with the endpoints
+// it has; the directory is asked again behind the login's back.
+func TestExpiredEndpointsDoNotHoldUpALogin(t *testing.T) {
+	ctx := context.Background()
+	r, release := directory(t, &memStore{}, http.StatusOK)
+	past := time.Now().Add(-time.Minute)
+	for typ, addr := range map[endpointType]string{
+		endpointTypeAccesspoint: "ap:4070", endpointTypeDealer: "dealer:443", endpointTypeSpclient: "sp:443",
+	} {
+		r.endpoints[typ], r.endpointsExp[typ] = []string{addr}, past
+	}
+
+	ap, err := r.GetAccesspoint(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "ap:4070", ap(ctx))
+	sp, err := r.GetSpclient(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "sp:443", sp(ctx))
+
+	close(release)
+	require.Equal(t, "new1:4070", ap(ctx), "the one it had did not work, so the directory is waited for")
+	dealer, err := r.GetDealer(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "new-dealer:443", dealer(ctx))
+}
+
+// The directory is not asked once more by every endpoint after it failed.
+func TestFailedDirectoryIsAskedOnce(t *testing.T) {
+	ctx := context.Background()
+	r, release := directory(t, &memStore{data: []byte(oldEndpoints)}, http.StatusBadGateway)
+	close(release)
+	require.NoError(t, r.FetchAhead(ctx))
+	r.waitPending(ctx)
+
+	r.client = &http.Client{Transport: noTransport{t}}
+	for want, get := range map[string]func(context.Context) (librespot.GetAddressFunc, error){
+		"old:4070": r.GetAccesspoint, "old-dealer:443": r.GetDealer, "old-sp:443": r.GetSpclient,
+	} {
+		addr, err := get(ctx)
+		require.NoError(t, err)
+		require.Equal(t, want, addr(ctx))
+	}
+}
+
+type noTransport struct{ t *testing.T }
+
+func (n noTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	n.t.Error("the directory was asked again")
+	return nil, errors.New("asked again")
 }

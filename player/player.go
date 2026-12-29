@@ -72,6 +72,7 @@ type Player struct {
 	cmd    chan playerCmd
 	ev     chan Event
 	closed chan struct{}
+	done   chan struct{} // closed once the output is closed too
 
 	volumeSteps uint32
 
@@ -242,6 +243,7 @@ func NewPlayer(opts *Options) (*Player, error) {
 		cmd:    make(chan playerCmd),
 		ev:     make(chan Event, 128),
 		closed: make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 
 	if p.passthrough && p.crossfadeSamples > 0 {
@@ -259,6 +261,8 @@ func NewPlayer(opts *Options) (*Player, error) {
 }
 
 func (p *Player) manageLoop() {
+	defer close(p.done)
+
 	// currently available output device
 	var out output.Output
 	outErr := make(<-chan error)
@@ -525,7 +529,17 @@ func (p *Player) send(cmd playerCmd) bool {
 // while other goroutines are issuing commands: those get ErrPlayerClosed.
 func (p *Player) Close() {
 	p.send(playerCmd{typ: playerCmdClose})
+
+	// Another player may open the same output next, a pipe above all: wait
+	// until this one has let go of it, but not for a writer that is stuck.
+	select {
+	case <-p.done:
+	case <-time.After(closeTimeout):
+	}
 }
+
+// closeTimeout bounds the wait of Close.
+const closeTimeout = time.Second
 
 func (p *Player) SetVolume(val uint32) {
 	vol := float32(val) / MaxStateVolume

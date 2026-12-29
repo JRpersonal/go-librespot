@@ -36,8 +36,10 @@ type ApResolver struct {
 	// remembered is the directory's answer from an earlier run (remember.go).
 	store      Store
 	remembered *apResolveResponse
-	// pending is the lookup FetchAll left running, closed when it is done.
-	pending chan struct{}
+	// pending is the newest background lookup, closed when it is done;
+	// failedAt is when a background lookup last failed.
+	pending  chan struct{}
+	failedAt time.Time
 
 	client *http.Client
 }
@@ -173,15 +175,33 @@ func (r *ApResolver) fetchUrls(ctx context.Context, types ...endpointType) error
 }
 
 func (r *ApResolver) FetchAll(ctx context.Context) error {
-	if r.remembered != nil {
-		r.fetchInBackground(ctx)
-		return nil
-	}
 	return r.fetchAll(ctx)
 }
 
+// get returns the endpoints of type_. Ones the directory named earlier in this
+// run are handed out even once they have expired, and asked for again in the
+// background: hosts rarely change, and a login has to wait otherwise.
 func (r *ApResolver) get(ctx context.Context, type_ endpointType) ([]string, error) {
+	r.endpointsLock.RLock()
+	known := r.endpoints[type_]
+	expired := r.endpointsExp[type_].Before(time.Now())
+	r.endpointsLock.RUnlock()
+
+	if len(known) > 0 {
+		if expired {
+			r.fetchInBackground(ctx)
+		}
+		return known, nil
+	}
+	return r.getFresh(ctx, type_)
+}
+
+// getFresh is get that waits for the directory when what it named has expired.
+func (r *ApResolver) getFresh(ctx context.Context, type_ endpointType) ([]string, error) {
 	r.waitPending(ctx)
+	if addrs := r.rememberedAddrs(type_); len(addrs) > 0 && r.failedJustNow() {
+		return addrs, nil
+	}
 	if err := r.fetchUrls(ctx, type_); err != nil {
 		if addrs := r.rememberedAddrs(type_); len(addrs) > 0 {
 			r.log.WithError(err).Warnf("endpoint directory unreachable, using the remembered %s", type_)
@@ -217,7 +237,7 @@ func (r *ApResolver) getFunc(ctx context.Context, type_ endpointType) (librespot
 		}
 
 		// try fetching new addresses
-		newAddrs, err := r.get(innerCtx, type_)
+		newAddrs, err := r.getFresh(innerCtx, type_)
 		if err != nil {
 			// if we cannot fetch new endpoints, eat it and return the first one
 			r.log.WithError(err).Warnf("failed fetching new endpoint for %s", type_)

@@ -122,6 +122,7 @@ func (suite *ApResolverSuite) TestExpiredEndpointsAreRefetched() {
 
 	_, err = suite.resolver.GetAccesspoint(ctx)
 	suite.Require().NoError(err)
+	suite.resolver.waitPending(ctx)
 	suite.Equal(int32(2), suite.requests.Load(), "an expired endpoint should have been refetched")
 }
 
