@@ -64,6 +64,10 @@ type App struct {
 	// and an external controller can set it while there is none.
 	volume *uint32
 
+	// loginMu lets one login at a time replace the zeroconf session: a user
+	// from the Spotify app, a restore after a logout, or POST /account/switch.
+	loginMu sync.Mutex
+
 	closed bool
 }
 
@@ -113,6 +117,9 @@ func New(opts *Options) (*App, error) {
 	}
 
 	app.resolver = apresolve.NewApResolver(app.log, app.client, apresolve.AccesspointPorts(app.cfg.AccesspointPorts, app.cfg.PreferFirewallFriendlyPorts))
+	if store, ok := opts.StateStore.(apresolve.Store); ok {
+		app.resolver.UseStore(store)
+	}
 
 	if app.cfg.DeviceId != "" {
 		app.deviceId = app.cfg.DeviceId
@@ -640,6 +647,16 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 				sess := current
 				sessionMu.Unlock()
 
+				if req.Type == ApiRequestTypeSwitchAccount {
+					// Here and not in the player: it is the player that gets
+					// replaced. Off this loop, which goes on answering.
+					go func() {
+						err := app.switchAccount(ctx, req.Data.(ApiSwitchAccount), setSession)
+						req.Reply(nil, err)
+					}()
+					continue
+				}
+
 				if sess == nil {
 					switch req.Type {
 					case ApiRequestTypeRoot:
@@ -676,11 +693,13 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 				setSession(nil)
 				return
 			case p := <-app.logoutCh:
+				app.loginMu.Lock()
 				sessionMu.Lock()
 				isCurrent := current != nil && current.player == p
 				sessionMu.Unlock()
 
 				if !isCurrent {
+					app.loginMu.Unlock()
 					continue
 				}
 
@@ -701,11 +720,15 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 					app.log.WithField("username", librespot.ObfuscateUsername(newAppPlayer.sess.Username())).
 						Debugf("restored session after logout")
 				}
+				app.loginMu.Unlock()
 			}
 		}
 	}()
 
 	return app.zeroconf.Serve(func(req zeroconf.NewUserRequest) bool {
+		app.loginMu.Lock()
+		defer app.loginMu.Unlock()
+
 		setSession(nil)
 		app.zeroconf.SetCurrentUser("")
 

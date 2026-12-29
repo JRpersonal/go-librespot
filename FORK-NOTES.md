@@ -88,6 +88,25 @@ Candidates for upstreaming; kept as focused commits:
   (`GET /v1/me/player`) whether another household account is playing on one
   of its own devices before a preset key switches the daemon to it, so a key
   press does not stop that person's phone.
+- `POST /account/switch` (`{"username": ..., "data": <base64>}`) logs the
+  running daemon in as another account from its stored credential. STR used to
+  swap the credential in `state.json` and restart the process, which costs
+  about five seconds on a speaker; the process start, the endpoint directory
+  and the first TLS handshake are most of it. The new account is logged in
+  before the old session is torn down, so a failure changes nothing and the
+  client can still restart. Zeroconf mode only. Listed in `features` as
+  `switch_account`.
+
+## Remembered endpoints
+
+The endpoint directory (apresolve.spotify.com) is the first request of every
+start and takes two to three seconds on a speaker, with the login waiting for
+it. Its last answer is kept in `endpoints.json` next to `state.json`. The next
+start dials the remembered accesspoint at once and asks the directory in the
+background. The remembered one is dialled once, for five seconds at most;
+every further attempt, the dealer and the spclient wait for the directory. If
+the directory is unreachable the remembered endpoints stand in for it. Delete
+the file to go back to a start that waits.
 
 ## Merging upstream: what has to be checked by hand
 

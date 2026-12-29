@@ -33,6 +33,12 @@ type ApResolver struct {
 
 	accesspointPorts []int
 
+	// remembered is the directory's answer from an earlier run (remember.go).
+	store      Store
+	remembered *apResolveResponse
+	// pending is the lookup FetchAll left running, closed when it is done.
+	pending chan struct{}
+
 	client *http.Client
 }
 
@@ -167,11 +173,20 @@ func (r *ApResolver) fetchUrls(ctx context.Context, types ...endpointType) error
 }
 
 func (r *ApResolver) FetchAll(ctx context.Context) error {
-	return r.fetchUrls(ctx, endpointTypeAccesspoint, endpointTypeDealer, endpointTypeSpclient)
+	if r.remembered != nil {
+		r.fetchInBackground(ctx)
+		return nil
+	}
+	return r.fetchAll(ctx)
 }
 
 func (r *ApResolver) get(ctx context.Context, type_ endpointType) ([]string, error) {
+	r.waitPending(ctx)
 	if err := r.fetchUrls(ctx, type_); err != nil {
+		if addrs := r.rememberedAddrs(type_); len(addrs) > 0 {
+			r.log.WithError(err).Warnf("endpoint directory unreachable, using the remembered %s", type_)
+			return addrs, nil
+		}
 		return nil, err
 	}
 
@@ -217,6 +232,9 @@ func (r *ApResolver) getFunc(ctx context.Context, type_ endpointType) (librespot
 }
 
 func (r *ApResolver) GetAccesspoint(ctx context.Context) (librespot.GetAddressFunc, error) {
+	if addr, ok := r.earlyAccesspoint(); ok {
+		return r.firstThenDirectory(addr), nil
+	}
 	return r.getFunc(ctx, endpointTypeAccesspoint)
 }
 

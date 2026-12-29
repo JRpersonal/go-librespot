@@ -125,7 +125,11 @@ const ApiFeaturePlayShuffleContext = "play_shuffle_context"
 const ApiFeatureTokenForAccount = "token_for_account"
 
 // apiFeatures lists the optional API behaviour this build supports.
-var apiFeatures = []string{ApiFeaturePlayShuffleContext, ApiFeatureTokenForAccount}
+var apiFeatures = []string{ApiFeaturePlayShuffleContext, ApiFeatureTokenForAccount, ApiFeatureSwitchAccount}
+
+// ApiFeatureSwitchAccount reports that POST /account/switch logs the running
+// daemon in as another account.
+const ApiFeatureSwitchAccount = "switch_account"
 
 // newApiRoot answers GET /. It is answered with or without a session, so the
 // features are there for a client to read before anything plays.
@@ -154,6 +158,7 @@ const (
 	ApiRequestTypeAddToQueue          ApiRequestType = "add_to_queue"
 	ApiRequestTypeToken               ApiRequestType = "token"
 	ApiRequestTypeTokenForAccount     ApiRequestType = "token_for_account"
+	ApiRequestTypeSwitchAccount       ApiRequestType = "switch_account"
 	ApiRequestSetDeviceName           ApiRequestType = "set_device_name"
 	ApiRequestTypeReopenOutput        ApiRequestType = "reopen_output"
 	ApiRequestTypeContextTracks       ApiRequestType = "context_tracks"
@@ -680,6 +685,19 @@ func (s *ConcreteApiServer) GetTokenForAccount(w http.ResponseWriter, r *http.Re
 	data.Username = strings.TrimSpace(data.Username)
 
 	s.handleRequest(ApiRequest{Type: ApiRequestTypeTokenForAccount, Data: data}, w)
+}
+
+// SwitchAccount takes a stored credential and hands it to the daemon, which
+// logs in with it. The credential never reaches a log line.
+func (s *ConcreteApiServer) SwitchAccount(w http.ResponseWriter, r *http.Request) {
+	var data ApiSwitchAccount
+	if err := jsonDecode(r, &data); err != nil || strings.TrimSpace(data.Username) == "" || len(data.Data) == 0 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	data.Username = strings.TrimSpace(data.Username)
+
+	s.handleRequest(ApiRequest{Type: ApiRequestTypeSwitchAccount, Data: data}, w)
 }
 
 func (s *ConcreteApiServer) PlayerGetQueue(w http.ResponseWriter, _ *http.Request) {

@@ -410,7 +410,7 @@ type ApiRepeatTrack struct {
 
 // ApiRoot API reachability and playback readiness
 type ApiRoot struct {
-	// Features Optional API behaviour this build supports, so a client can tell it apart from an older build that would ignore the request. Answered with or without a session. "play_shuffle_context": /player/play takes shuffle_context. "token_for_account": POST /token/account mints a token for another stored credential.
+	// Features Optional API behaviour this build supports, so a client can tell it apart from an older build that would ignore the request. Answered with or without a session. "play_shuffle_context": /player/play takes shuffle_context. "token_for_account": POST /token/account mints a token for another stored credential. "switch_account": POST /account/switch changes the account.
 	Features []string `json:"features"`
 
 	// PlaybackReady Whether the daemon is fully bootstrapped and ready to accept /player/play
@@ -657,6 +657,15 @@ type ApiStatus struct {
 	VolumeSteps uint32 `json:"volume_steps"`
 }
 
+// ApiSwitchAccount The stored credential to log in with
+type ApiSwitchAccount struct {
+	// Data The stored credential, base64 encoded
+	Data []byte `json:"data"`
+
+	// Username The account the credential belongs to
+	Username string `json:"username"`
+}
+
 // ApiToken A Spotify access token for the active session
 type ApiToken struct {
 	// Token The access token
@@ -867,6 +876,9 @@ type GetSearchTracksParams struct {
 	Limit int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// SwitchAccountJSONRequestBody defines body for SwitchAccount for application/json ContentType.
+type SwitchAccountJSONRequestBody = ApiSwitchAccount
+
 // ConnectCommandJSONRequestBody defines body for ConnectCommand for application/json ContentType.
 type ConnectCommandJSONRequestBody = ApiConnectCommand
 
@@ -929,6 +941,9 @@ type ServerInterface interface {
 
 	// (GET /)
 	GetRoot(w http.ResponseWriter, r *http.Request)
+
+	// (POST /account/switch)
+	SwitchAccount(w http.ResponseWriter, r *http.Request)
 
 	// (GET /auth/code)
 	GetAuthCode(w http.ResponseWriter, r *http.Request)
@@ -1074,6 +1089,20 @@ func (siw *ServerInterfaceWrapper) GetRoot(w http.ResponseWriter, r *http.Reques
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetRoot(w, r)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SwitchAccount operation middleware
+func (siw *ServerInterfaceWrapper) SwitchAccount(w http.ResponseWriter, r *http.Request) {
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SwitchAccount(w, r)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -2188,6 +2217,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	}
 
 	m.HandleFunc("GET "+options.BaseURL+"/{$}", wrapper.GetRoot)
+	m.HandleFunc("POST "+options.BaseURL+"/account/switch", wrapper.SwitchAccount)
 	m.HandleFunc("GET "+options.BaseURL+"/auth/code", wrapper.GetAuthCode)
 	m.HandleFunc("POST "+options.BaseURL+"/connect/command", wrapper.ConnectCommand)
 	m.HandleFunc("GET "+options.BaseURL+"/connect/devices", wrapper.GetConnectDevices)

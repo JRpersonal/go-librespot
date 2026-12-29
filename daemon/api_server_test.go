@@ -199,7 +199,7 @@ func TestApiRoot(t *testing.T) {
 	resp := ts.do(http.MethodGet, "/", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Equal(t, "application/json", resp.Header.Get("Content-Type"))
-	require.JSONEq(t, `{"playback_ready":true,"features":["play_shuffle_context","token_for_account"]}`, body(t, resp))
+	require.JSONEq(t, `{"playback_ready":true,"features":["play_shuffle_context","token_for_account","switch_account"]}`, body(t, resp))
 
 	require.Equal(t, ApiRequestTypeRoot, ts.request().Type)
 }
