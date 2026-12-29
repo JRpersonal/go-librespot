@@ -243,7 +243,11 @@ func (app *App) Close() error {
 func (app *App) persistState() error {
 	app.stateMu.Lock()
 	defer app.stateMu.Unlock()
+	return app.persistStateLocked()
+}
 
+// persistStateLocked is persistState for a caller that holds stateMu.
+func (app *App) persistStateLocked() error {
 	if err := app.stateStore.Save(app.state); err != nil {
 		return fmt.Errorf("persisting state: %w", err)
 	}
@@ -267,15 +271,16 @@ func (app *App) requestPersist() {
 	go func() {
 		for {
 			app.stateMu.Lock()
-			if !app.saveDirty {
+			if !app.saveDirty || app.switching {
 				app.saving = false
 				app.stateMu.Unlock()
 				return
 			}
 			app.saveDirty = false
+			err := app.persistStateLocked()
 			app.stateMu.Unlock()
 
-			if err := app.persistState(); err != nil {
+			if err != nil {
 				app.log.WithError(err).Error("failed persisting state")
 			}
 		}

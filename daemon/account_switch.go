@@ -26,7 +26,7 @@ import (
 
 // switchAccount logs in with the stored credential in data and installs the
 // new player with setSession.
-func (app *App) switchAccount(ctx context.Context, data ApiSwitchAccount, setSession func(*AppPlayer)) error {
+func (app *App) switchAccount(ctx context.Context, data ApiSwitchAccount, setSession func(*AppPlayer)) (err error) {
 	app.loginMu.Lock()
 	defer app.loginMu.Unlock()
 
@@ -36,7 +36,14 @@ func (app *App) switchAccount(ctx context.Context, data ApiSwitchAccount, setSes
 	defer func() {
 		app.stateMu.Lock()
 		app.switching = false
+		held := app.saveDirty
 		app.stateMu.Unlock()
+
+		// Not after a failure: the client restarts the daemon on the
+		// credentials it has put into the state file.
+		if err == nil && held {
+			app.requestPersist()
+		}
 	}()
 
 	start := time.Now()
