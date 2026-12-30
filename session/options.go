@@ -22,6 +22,9 @@ type Options struct {
 
 	// ClientToken is the Spotify client token, leave empty to let the server generate one.
 	ClientToken string
+	// ClientTokens keeps the generated client token for the next session of
+	// this device, leave nil to ask for a new one every time.
+	ClientTokens *ClientTokenCache
 	// Resolver is an instance of apresolve.ApResolver, leave nil to use the default one.
 	Resolver *apresolve.ApResolver
 	// PreferFirewallFriendlyPorts prefers accesspoints on 443 and 80 over the

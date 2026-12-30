@@ -34,10 +34,11 @@ type App struct {
 	resolver *apresolve.ApResolver
 	zeroconf *zeroconf.Zeroconf
 
-	deviceId    string
-	deviceType  devicespb.DeviceType
-	clientToken string
-	state       *librespot.AppState
+	deviceId     string
+	deviceType   devicespb.DeviceType
+	clientToken  string
+	clientTokens session.ClientTokenCache // of this device, for every session of this run
+	state        *librespot.AppState
 
 	server   ApiServer
 	mpris    mpris.Server
@@ -319,14 +320,15 @@ func (app *App) newAppPlayer(ctx context.Context, creds any) (_ *AppPlayer, err 
 	appPlayer.metaPrefetchTimer.Stop()
 
 	if appPlayer.sess, err = session.NewSessionFromOptions(ctx, &session.Options{
-		Log:         app.log,
-		DeviceType:  app.deviceType,
-		DeviceId:    app.deviceId,
-		ClientToken: app.clientToken,
-		Resolver:    app.resolver,
-		Client:      app.client,
-		StateStore:  app.stateStore,
-		Credentials: creds,
+		Log:          app.log,
+		DeviceType:   app.deviceType,
+		DeviceId:     app.deviceId,
+		ClientToken:  app.clientToken,
+		ClientTokens: &app.clientTokens,
+		Resolver:     app.resolver,
+		Client:       app.client,
+		StateStore:   app.stateStore,
+		Credentials:  creds,
 	}); err != nil {
 		return nil, err
 	}
