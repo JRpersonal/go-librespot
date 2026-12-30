@@ -42,6 +42,13 @@ const (
 // hold the connection until it drops it, minutes later.
 var handshakeTimeout = 30 * time.Second
 
+// firstDialTimeout bounds the first dial of a connect, firstConnectTimeout the
+// first attempt as a whole.
+const (
+	firstDialTimeout    = 5 * time.Second
+	firstConnectTimeout = 10 * time.Second
+)
+
 var ErrAccesspointClosed = errors.New("accesspoint closed")
 
 type AccesspointLoginError struct {
@@ -127,7 +134,12 @@ func (ap *Accesspoint) init(ctx context.Context) (err error) {
 		attempts++
 		ctx_, cancel := context.WithTimeout(ctx, time.Second*30)
 		addr := ap.addr(ctx_)
-		conn, err := proxy.Dial(ctx_, "tcp", addr)
+		dialCtx, dialCancel := ctx_, context.CancelFunc(func() {})
+		if attempts == 1 {
+			dialCtx, dialCancel = context.WithTimeout(ctx_, firstDialTimeout)
+		}
+		conn, err := proxy.Dial(dialCtx, "tcp", addr)
+		dialCancel()
 		cancel()
 		if err == nil {
 			// we assign to ap.conn after because if Dial fails we'll have a nil ap.conn which we don't want
@@ -248,8 +260,18 @@ func (ap *Accesspoint) Connect(ctx context.Context, creds *pb.LoginCredentials) 
 	default:
 	}
 
+	timeout := firstConnectTimeout
 	return backoff.Retry(func() error {
-		err := ap.connect(ctx, creds)
+		connectCtx, cancel := ctx, context.CancelFunc(func() {})
+		if timeout > 0 {
+			// The first address may be one remembered from an earlier run.
+			// If it does not work, the others must get their turn soon.
+			connectCtx, cancel = context.WithTimeout(ctx, timeout)
+			timeout = 0
+		}
+		defer cancel()
+
+		err := ap.connect(connectCtx, creds)
 		if err != nil {
 			ap.log.WithError(err).Warnf("failed connecting to accesspoint, retrying")
 		}

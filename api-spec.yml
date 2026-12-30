@@ -842,6 +842,7 @@ components:
             Answered with or without a session. "play_shuffle_context":
             /player/play takes shuffle_context. "token_for_account": POST
             /token/account mints a token for another stored credential.
+            "switch_account": POST /account/switch changes the account.
           type: array
           items:
             type: string
@@ -986,6 +987,19 @@ components:
     tokenForAccount:
       x-go-name: ApiTokenForAccount
       description: A stored credential to mint an access token with
+      type: object
+      required: [ username, data ]
+      properties:
+        username:
+          description: The account the credential belongs to
+          type: string
+        data:
+          description: The stored credential, base64 encoded
+          type: string
+          format: byte
+    switchAccount:
+      x-go-name: ApiSwitchAccount
+      description: The stored credential to log in with
       type: object
       required: [ username, data ]
       properties:
@@ -1222,6 +1236,29 @@ paths:
                 $ref: '#/components/schemas/token'
         204:
           description: No active session
+        400:
+          description: The username or the credential is missing
+        403:
+          description: Spotify refused the credential
+  /account/switch:
+    post:
+      operationId: switchAccount
+      description: >-
+        Logs the running daemon in as another account, from that account's
+        stored credential, without a restart. The new account is logged in
+        first and then replaces the session, so a failed switch leaves the
+        session as it was. The credential is persisted like one from the
+        Spotify app. Answers once the switch is done. Needs the `zeroconf`
+        credentials type.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/switchAccount'
+      responses:
+        200:
+          description: The daemon is logged in as the account
         400:
           description: The username or the credential is missing
         403:

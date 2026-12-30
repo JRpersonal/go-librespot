@@ -42,7 +42,7 @@ type Session struct {
 	events   player.EventManager
 }
 
-func NewSessionFromOptions(ctx context.Context, opts *Options) (*Session, error) {
+func NewSessionFromOptions(ctx context.Context, opts *Options) (_ *Session, err error) {
 	// validate device type
 	if opts.DeviceType == devicespb.DeviceType_UNKNOWN {
 		return nil, fmt.Errorf("missing device type")
@@ -67,10 +67,23 @@ func NewSessionFromOptions(ctx context.Context, opts *Options) (*Session, error)
 
 	// use provided client token or retrieve a new one
 	if len(opts.ClientToken) == 0 {
-		var err error
-		s.clientToken, err = retrieveClientToken(s.client, s.deviceId)
+		tokens := opts.ClientTokens
+		if tokens == nil {
+			tokens = new(ClientTokenCache)
+		}
+		var cached bool
+		s.clientToken, cached, err = tokens.get(s.client, s.deviceId)
 		if err != nil {
 			return nil, fmt.Errorf("failed obtaining client token: %w", err)
+		}
+		if cached {
+			// Whatever a login fails on, the next one does not start from
+			// the same token.
+			defer func() {
+				if err != nil {
+					tokens.forget(s.clientToken)
+				}
+			}()
 		}
 
 		opts.Log.Debugf("obtained new client token: %s", s.clientToken)

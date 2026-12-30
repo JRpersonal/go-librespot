@@ -82,6 +82,7 @@ func newTestPlayer(t *testing.T, out *recordingOutput) *Player {
 		cmd:    make(chan playerCmd),
 		ev:     make(chan Event, 128),
 		closed: make(chan struct{}),
+		done:   make(chan struct{}),
 		newOutput: func(reader librespot.Float32Reader, volume float32, device string) (output.Output, error) {
 			out.source = reader.(*SwitchingAudioSource)
 			out.mu.Lock()

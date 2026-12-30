@@ -66,16 +66,43 @@ func (s *FileStateStore) Save(state *librespot.AppState) error {
 	state.Lock()
 	defer state.Unlock()
 
-	tmpFile, err := os.CreateTemp(filepath.Dir(s.statePath), filepath.Base(s.statePath)+".*.tmp")
+	data, err := json.Marshal(state)
 	if err != nil {
-		return fmt.Errorf("failed creating temporary file for app state: %w", err)
+		return fmt.Errorf("failed marshalling app state: %w", err)
+	}
+	return writeFileAtomic(s.statePath, append(data, '\n'))
+}
+
+// endpointsPath is where the endpoint directory's last answer is remembered. A
+// file of its own: a controller may swap the credentials in the state file
+// while the daemon runs, and a write of the state from here would undo that.
+func (s *FileStateStore) endpointsPath() string {
+	return filepath.Join(filepath.Dir(s.statePath), "endpoints.json")
+}
+
+func (s *FileStateStore) LoadEndpoints() ([]byte, error) {
+	data, err := os.ReadFile(s.endpointsPath())
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return data, err
+}
+
+func (s *FileStateStore) SaveEndpoints(data []byte) error {
+	return writeFileAtomic(s.endpointsPath(), data)
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	tmpFile, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return fmt.Errorf("failed creating temporary file for %s: %w", filepath.Base(path), err)
 	}
 	tmpPath := tmpFile.Name()
 
-	if err := json.NewEncoder(tmpFile).Encode(state); err != nil {
+	if _, err := tmpFile.Write(data); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed writing marshalled app state: %w", err)
+		return fmt.Errorf("failed writing %s: %w", filepath.Base(path), err)
 	}
 
 	// Flush the data before the rename: on flash filesystems (UBIFS, JFFS2) the
@@ -84,18 +111,18 @@ func (s *FileStateStore) Save(state *librespot.AppState) error {
 	if err := tmpFile.Sync(); err != nil {
 		_ = tmpFile.Close()
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed syncing temporary app state file: %w", err)
+		return fmt.Errorf("failed syncing temporary file for %s: %w", filepath.Base(path), err)
 	}
 
 	// Windows cannot rename a file that still has an open handle.
 	if err := tmpFile.Close(); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed closing temporary app state file: %w", err)
+		return fmt.Errorf("failed closing temporary file for %s: %w", filepath.Base(path), err)
 	}
 
-	if err := replaceFile(tmpPath, s.statePath); err != nil {
+	if err := replaceFile(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
-		return fmt.Errorf("failed replacing app state file: %w", err)
+		return fmt.Errorf("failed replacing %s: %w", filepath.Base(path), err)
 	}
 
 	return nil

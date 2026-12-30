@@ -34,10 +34,11 @@ type App struct {
 	resolver *apresolve.ApResolver
 	zeroconf *zeroconf.Zeroconf
 
-	deviceId    string
-	deviceType  devicespb.DeviceType
-	clientToken string
-	state       *librespot.AppState
+	deviceId     string
+	deviceType   devicespb.DeviceType
+	clientToken  string
+	clientTokens session.ClientTokenCache // of this device, for every session of this run
+	state        *librespot.AppState
 
 	server   ApiServer
 	mpris    mpris.Server
@@ -58,11 +59,19 @@ type App struct {
 	stateMu   sync.Mutex
 	saving    bool
 	saveDirty bool
+	// switching holds back requestPersist while POST /account/switch logs in:
+	// the client has put the new credentials into the state file already, for
+	// the restart it falls back to, and a save would put the old ones back.
+	switching bool
 
 	// volume is the last volume set while this process runs, in the range
 	// 0..player.MaxStateVolume. Unlike a session's own, it outlives sessions,
 	// and an external controller can set it while there is none.
 	volume *uint32
+
+	// loginMu lets one login at a time replace the zeroconf session: a user
+	// from the Spotify app, a restore after a logout, or POST /account/switch.
+	loginMu sync.Mutex
 
 	closed bool
 }
@@ -113,6 +122,9 @@ func New(opts *Options) (*App, error) {
 	}
 
 	app.resolver = apresolve.NewApResolver(app.log, app.client, apresolve.AccesspointPorts(app.cfg.AccesspointPorts, app.cfg.PreferFirewallFriendlyPorts))
+	if store, ok := opts.StateStore.(apresolve.Store); ok {
+		app.resolver.UseStore(store)
+	}
 
 	if app.cfg.DeviceId != "" {
 		app.deviceId = app.cfg.DeviceId
@@ -232,7 +244,11 @@ func (app *App) Close() error {
 func (app *App) persistState() error {
 	app.stateMu.Lock()
 	defer app.stateMu.Unlock()
+	return app.persistStateLocked()
+}
 
+// persistStateLocked is persistState for a caller that holds stateMu.
+func (app *App) persistStateLocked() error {
 	if err := app.stateStore.Save(app.state); err != nil {
 		return fmt.Errorf("persisting state: %w", err)
 	}
@@ -246,7 +262,7 @@ func (app *App) persistState() error {
 func (app *App) requestPersist() {
 	app.stateMu.Lock()
 	app.saveDirty = true
-	if app.saving {
+	if app.saving || app.switching {
 		app.stateMu.Unlock()
 		return
 	}
@@ -256,15 +272,16 @@ func (app *App) requestPersist() {
 	go func() {
 		for {
 			app.stateMu.Lock()
-			if !app.saveDirty {
+			if !app.saveDirty || app.switching {
 				app.saving = false
 				app.stateMu.Unlock()
 				return
 			}
 			app.saveDirty = false
+			err := app.persistStateLocked()
 			app.stateMu.Unlock()
 
-			if err := app.persistState(); err != nil {
+			if err != nil {
 				app.log.WithError(err).Error("failed persisting state")
 			}
 		}
@@ -303,14 +320,15 @@ func (app *App) newAppPlayer(ctx context.Context, creds any) (_ *AppPlayer, err 
 	appPlayer.metaPrefetchTimer.Stop()
 
 	if appPlayer.sess, err = session.NewSessionFromOptions(ctx, &session.Options{
-		Log:         app.log,
-		DeviceType:  app.deviceType,
-		DeviceId:    app.deviceId,
-		ClientToken: app.clientToken,
-		Resolver:    app.resolver,
-		Client:      app.client,
-		StateStore:  app.stateStore,
-		Credentials: creds,
+		Log:          app.log,
+		DeviceType:   app.deviceType,
+		DeviceId:     app.deviceId,
+		ClientToken:  app.clientToken,
+		ClientTokens: &app.clientTokens,
+		Resolver:     app.resolver,
+		Client:       app.client,
+		StateStore:   app.stateStore,
+		Credentials:  creds,
 	}); err != nil {
 		return nil, err
 	}
@@ -551,7 +569,13 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 		}
 	}
 
-	if err := app.resolver.FetchAll(ctx); err != nil {
+	// Without a login to go on with there is nothing to gain from not waiting,
+	// and a start with the network still down has to fail here to be retried.
+	fetch := app.resolver.FetchAll
+	if len(app.state.Credentials.Data) > 0 {
+		fetch = app.resolver.FetchAhead
+	}
+	if err := fetch(ctx); err != nil {
 		return fmt.Errorf("failed getting endpoints from resolver: %w", err)
 	}
 
@@ -640,6 +664,16 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 				sess := current
 				sessionMu.Unlock()
 
+				if req.Type == ApiRequestTypeSwitchAccount {
+					// Here and not in the player: it is the player that gets
+					// replaced. Off this loop, which goes on answering.
+					go func() {
+						err := app.switchAccount(ctx, req.Data.(ApiSwitchAccount), setSession)
+						req.Reply(nil, err)
+					}()
+					continue
+				}
+
 				if sess == nil {
 					switch req.Type {
 					case ApiRequestTypeRoot:
@@ -676,11 +710,13 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 				setSession(nil)
 				return
 			case p := <-app.logoutCh:
+				app.loginMu.Lock()
 				sessionMu.Lock()
 				isCurrent := current != nil && current.player == p
 				sessionMu.Unlock()
 
 				if !isCurrent {
+					app.loginMu.Unlock()
 					continue
 				}
 
@@ -701,11 +737,15 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 					app.log.WithField("username", librespot.ObfuscateUsername(newAppPlayer.sess.Username())).
 						Debugf("restored session after logout")
 				}
+				app.loginMu.Unlock()
 			}
 		}
 	}()
 
 	return app.zeroconf.Serve(func(req zeroconf.NewUserRequest) bool {
+		app.loginMu.Lock()
+		defer app.loginMu.Unlock()
+
 		setSession(nil)
 		app.zeroconf.SetCurrentUser("")
 
