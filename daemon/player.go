@@ -544,12 +544,13 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 		}
 
 		var skipTo skipToFunc
+		var trace *skipTrace
 		if len(req.Command.Options.SkipTo.TrackUri) > 0 || len(req.Command.Options.SkipTo.TrackUid) > 0 || req.Command.Options.SkipTo.TrackIndex > 0 {
+			trace = newSkipTrace(req)
+
 			index := -1
 			skipTo = func(track *connectpb.ContextTrack) bool {
-				if len(req.Command.Options.SkipTo.TrackUid) > 0 && req.Command.Options.SkipTo.TrackUid == track.Uid {
-					return true
-				} else if len(req.Command.Options.SkipTo.TrackUri) > 0 && req.Command.Options.SkipTo.TrackUri == track.Uri {
+				if trace.matches(track) {
 					return true
 					// the following length checks are needed, because the TrackIndex corresponds to an offset relative to the current playlist or album
 					// If there are multiple albums in the current context (e.g. when starting from an artists page, the TrackIndex would indicate, that
@@ -561,9 +562,11 @@ func (p *AppPlayer) handlePlayerCommand(req dealer.RequestPayload) error {
 					return false
 				}
 			}
+
+			skipTo = trace.watch(skipTo)
 		}
 
-		p.loadContext(req.Command.Context, skipTo, req.Command.Options.InitiallyPaused, true, func(err error) {
+		p.loadContext(req.Command.Context, skipTo, trace, req.Command.Options.InitiallyPaused, true, func(err error) {
 			if err != nil {
 				p.app.log.WithError(err).Warn("failed loading context for play command")
 			}
@@ -869,7 +872,7 @@ func (p *AppPlayer) handleApiRequest(req ApiRequest) (any, error) {
 						p.setLoadShuffle(spotCtx, *data.ShuffleContext)
 					}
 
-					p.loadContext(spotCtx, skipTo, loadPaused, true, func(err error) {
+					p.loadContext(spotCtx, skipTo, nil, loadPaused, true, func(err error) {
 						if err != nil {
 							p.app.log.WithError(err).Warn("failed loading context")
 							return
