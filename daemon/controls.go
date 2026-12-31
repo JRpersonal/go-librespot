@@ -410,6 +410,7 @@ func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, p
 
 	shuffle := p.state.player.Options.ShufflingContext
 	p.loadGen++
+	asked := time.Now()
 
 	// Starting a context leaves the queue alone, as the official clients do.
 	// In a Jam it holds what the participants added, and the host starting a
@@ -439,6 +440,12 @@ func (p *AppPlayer) loadContext(spotCtx *connectpb.Context, skipTo skipToFunc, p
 					p.state.player.ContextMetadata = contextMetadata(spotCtx.Metadata, snap.Metadata)
 					p.publishSnapshot(snap)
 					p.scheduleContextMetaPrefetch(spotCtx.Uri)
+
+					// Nothing has played while the context was being fetched. The
+					// clock restarts here, or that wait is taken for playback and
+					// the track starts that far in.
+					p.state.player.Timestamp = time.Now().UnixMilli()
+					p.app.log.Infof("track list ready %dms after the request to play it", time.Since(asked).Milliseconds())
 
 					// skip forward if the track it landed on (or a run of them) is unplayable.
 					p.loadCurrentTrackOrSkip(paused, drop, true, func(err error) {
