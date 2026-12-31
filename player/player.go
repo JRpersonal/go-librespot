@@ -798,6 +798,7 @@ func (p *Player) NewStream(ctx context.Context, client *http.Client, spotId libr
 	_, _ = rand.Read(playbackId)
 
 	p.events.PreStreamLoadNew(playbackId, spotId, mediaPosition)
+	started := time.Now()
 
 	var normalisationFactor float32
 	var media *librespot.Media
@@ -869,12 +870,14 @@ func (p *Player) NewStream(ctx context.Context, client *http.Client, spotId libr
 
 	log.Debugf("selected format %s (%x)", file.Format.String(), file.FileId)
 
+	metadataDone := time.Now()
 	audioKey, err := p.retrieveAudioKey(ctx, spotId, file.FileId)
 	if err != nil {
 		return nil, fmt.Errorf("failed retrieving audio key: %w", err)
 	}
 
 	p.events.PostStreamRequestAudioKey(playbackId)
+	keyDone := time.Now()
 
 	// Prefer a cached copy of the encrypted audio file when available: this
 	// avoids resolving storage and downloading from the CDN entirely. The audio
@@ -1007,6 +1010,10 @@ func (p *Player) NewStream(ctx context.Context, client *http.Client, spotId libr
 	} else {
 		return nil, fmt.Errorf("unsupported audio format: %s", *file.Format)
 	}
+
+	log.Infof("fetched the start of the media in %dms (metadata: %dms, key: %dms, first audio: %dms)",
+		time.Since(started).Milliseconds(), metadataDone.Sub(started).Milliseconds(),
+		keyDone.Sub(metadataDone).Milliseconds(), time.Since(keyDone).Milliseconds())
 
 	// Seek to the correct position if needed.
 	if position := StartPosition(mediaPosition, int64(media.Duration())); position > 0 {

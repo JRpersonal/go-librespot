@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"github.com/devgianlu/go-librespot/player"
 	connectpb "github.com/devgianlu/go-librespot/proto/spotify/connectstate"
 	metadatapb "github.com/devgianlu/go-librespot/proto/spotify/metadata"
+	"github.com/devgianlu/go-librespot/session"
 	"github.com/devgianlu/go-librespot/spclient"
 	"github.com/devgianlu/go-librespot/tracks"
 	"github.com/stretchr/testify/require"
@@ -737,6 +739,56 @@ func TestStartingAContextKeepsTheQueue(t *testing.T) {
 	require.Equal(t, []string{queuedUri, "spotify:track:3CRDbSIZ4r5MsZ0YwxuEkn"}, trackUris(snap.Next))
 	require.Equal(t, "queue", snap.Next[0].GetProvider())
 }
+
+// The time it takes to fetch a context is not playback: a playlist that takes
+// seconds to resolve used to start its first track that many seconds in, and
+// what came before was never heard.
+func TestAContextSlowToResolveStartsItsTrackAtTheBeginning(t *testing.T) {
+	p := newTestAppPlayer(t)
+	log := &recordingLogger{}
+	p.app.log = log
+	p.sess = &session.Session{} // only asked for its client, which goes unused
+
+	var req dealer.RequestPayload
+	req.Command.Endpoint = "play"
+	req.Command.PlayOrigin = &connectpb.PlayOrigin{}
+	req.Command.Context = &connectpb.Context{
+		Uri:   "spotify:playlist:37i9dQZF1DX8vwRmUsEIMT",
+		Pages: []*connectpb.ContextPage{{Tracks: []*connectpb.ContextTrack{{Uri: jamTrackUri, Uid: "u0"}}}},
+	}
+	require.NoError(t, p.handlePlayerCommand(req))
+
+	// The answer takes five seconds.
+	p.state.player.Timestamp -= 5000
+	runQueuedJob(t, p)
+
+	require.Len(t, p.loader.queue, 1)
+	require.Equal(t, "load "+jamTrackUri, p.loader.queue[0].name)
+
+	var position int
+	for _, line := range log.lines {
+		if _, at, ok := strings.Cut(line, "position: "); ok {
+			_, err := fmt.Sscanf(at, "%dms", &position)
+			require.NoError(t, err)
+			require.Less(t, position, 1000, line)
+			return
+		}
+	}
+	t.Fatal("the load did not say where it starts")
+}
+
+// recordingLogger keeps what is logged through it.
+type recordingLogger struct {
+	librespot.NullLogger
+	lines []string
+}
+
+func (l *recordingLogger) Debugf(format string, args ...interface{}) {
+	l.lines = append(l.lines, fmt.Sprintf(format, args...))
+}
+
+func (l *recordingLogger) WithField(string, interface{}) librespot.Logger { return l }
+func (l *recordingLogger) WithError(error) librespot.Logger               { return l }
 
 // What carries over is what is still to play: a queued track that is playing
 // has been jumped away from by starting something else.
